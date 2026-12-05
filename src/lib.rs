@@ -1,72 +1,21 @@
-use std::{collections::HashMap, fmt};
+mod roles;
+
+use std::collections::HashMap;
 
 use serenity::{
     Error,
     all::{Context, GuildId, Role, RoleId},
 };
 
-/// Selects the roles for one category.
-pub enum DiscordRolesFilterMethod {
-    /// Selects roles whose names start with the given case-sensitive prefix.
-    Prefix(String),
-    /// Selects roles strictly between the upper and lower separator roles.
-    DivisiveRoles {
-        start_role_id: RoleId,
-        end_role_id: RoleId,
-    },
-}
+pub use roles::{DiscordRolesFilterMethod, FilterError, fetch_roles, filter_roles};
 
-#[derive(Debug)]
-pub enum FilterError {
-    Serenity(Error),
-    MissingSeparator {
-        category: String,
-        role_id: RoleId,
-    },
-    InvalidSeparatorOrder {
-        category: String,
-        start_role_id: RoleId,
-        end_role_id: RoleId,
-    },
-}
-
-impl fmt::Display for FilterError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Serenity(error) => write!(f, "failed to fetch Discord roles: {error}"),
-            Self::MissingSeparator { category, role_id } => {
-                write!(
-                    f,
-                    "separator role {role_id} is missing for category {category:?}"
-                )
-            }
-            Self::InvalidSeparatorOrder {
-                category,
-                start_role_id,
-                end_role_id,
-            } => write!(
-                f,
-                "start role {start_role_id} must be above end role {end_role_id} for category {category:?}"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for FilterError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Serenity(error) => Some(error),
-            _ => None,
-        }
-    }
-}
-
-pub struct MgdslDiscordRoles {
+/// Fetches and groups roles for one configured Discord server.
+pub struct GuildRoleFilter {
     guild_id: GuildId,
     categories: HashMap<String, DiscordRolesFilterMethod>,
 }
 
-impl MgdslDiscordRoles {
+impl GuildRoleFilter {
     pub fn new(guild_id: GuildId, categories: HashMap<String, DiscordRolesFilterMethod>) -> Self {
         Self {
             guild_id,
@@ -76,7 +25,7 @@ impl MgdslDiscordRoles {
 
     /// Fetches all roles for the configured Discord server.
     pub async fn get_all_roles(&self, ctx: &Context) -> Result<HashMap<RoleId, Role>, Error> {
-        self.guild_id.roles(&ctx.http).await
+        fetch_roles(&ctx.http, self.guild_id).await
     }
 
     /// Fetches the server's role list once and filters it into the configured categories.
@@ -91,77 +40,12 @@ impl MgdslDiscordRoles {
         self.filter_roles(&roles)
     }
 
-    /// Groups already loaded roles by category, highest role first in each category.
-    ///
-    /// The result includes empty categories. A role may appear in multiple categories.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if a separator is missing or the start separator is at or below the end.
+    /// Groups already loaded roles using the configured categories.
     pub fn filter_roles(
         &self,
         roles: &HashMap<RoleId, Role>,
     ) -> Result<HashMap<String, Vec<Role>>, FilterError> {
-        let mut ordered_roles: Vec<_> = roles.values().collect();
-        ordered_roles.sort_unstable_by(|left, right| Role::cmp(right, left));
-
-        let mut filtered_roles = HashMap::with_capacity(self.categories.len());
-        for (category, method) in &self.categories {
-            let matches = match method {
-                DiscordRolesFilterMethod::Prefix(prefix) => {
-                    Self::filter_roles_by_prefix(&ordered_roles, prefix)
-                }
-                DiscordRolesFilterMethod::DivisiveRoles {
-                    start_role_id,
-                    end_role_id,
-                } => Self::filter_roles_with_divisive(
-                    &ordered_roles,
-                    category,
-                    *start_role_id,
-                    *end_role_id,
-                )?,
-            };
-            filtered_roles.insert(category.clone(), matches);
-        }
-        Ok(filtered_roles)
-    }
-
-    fn filter_roles_by_prefix(roles: &[&Role], prefix: &str) -> Vec<Role> {
-        roles
-            .iter()
-            .copied()
-            .filter(|role| role.name.starts_with(prefix))
-            .cloned()
-            .collect()
-    }
-
-    fn filter_roles_with_divisive(
-        roles: &[&Role],
-        category: &str,
-        start_role_id: RoleId,
-        end_role_id: RoleId,
-    ) -> Result<Vec<Role>, FilterError> {
-        let separator_index = |role_id| {
-            roles
-                .iter()
-                .position(|role| role.id == role_id)
-                .ok_or_else(|| FilterError::MissingSeparator {
-                    category: category.to_owned(),
-                    role_id,
-                })
-        };
-
-        let start = separator_index(start_role_id)?;
-        let end = separator_index(end_role_id)?;
-        if start >= end {
-            return Err(FilterError::InvalidSeparatorOrder {
-                category: category.to_owned(),
-                start_role_id,
-                end_role_id,
-            });
-        }
-
-        Ok(roles[start + 1..end].iter().copied().cloned().collect())
+        filter_roles(roles, &self.categories)
     }
 }
 
@@ -195,7 +79,7 @@ mod tests {
             role(60, "Game: Hardcore", 6),
             role(70, "Unrelated", 4),
         ]);
-        let filter = MgdslDiscordRoles::new(
+        let filter = GuildRoleFilter::new(
             GuildId::new(1),
             HashMap::from([
                 (
@@ -230,13 +114,10 @@ mod tests {
         let roles = HashMap::from([role(10, "Separator", 1)]);
 
         for (start, end) in [(20, 10), (10, 20)] {
-            let filter = MgdslDiscordRoles::new(
-                GuildId::new(1),
-                HashMap::from([("regions".to_owned(), divisive_roles(start, end))]),
-            );
+            let categories = HashMap::from([("regions".to_owned(), divisive_roles(start, end))]);
 
             assert!(matches!(
-                filter.filter_roles(&roles),
+                filter_roles(&roles, &categories),
                 Err(FilterError::MissingSeparator { category, role_id })
                     if category == "regions" && role_id == RoleId::new(20)
             ));
@@ -248,13 +129,10 @@ mod tests {
         let roles = HashMap::from([role(10, "Upper", 2), role(20, "Lower", 1)]);
 
         for (start, end) in [(10, 10), (20, 10)] {
-            let filter = MgdslDiscordRoles::new(
-                GuildId::new(1),
-                HashMap::from([("regions".to_owned(), divisive_roles(start, end))]),
-            );
+            let categories = HashMap::from([("regions".to_owned(), divisive_roles(start, end))]);
 
             assert!(matches!(
-                filter.filter_roles(&roles),
+                filter_roles(&roles, &categories),
                 Err(FilterError::InvalidSeparatorOrder { category, start_role_id, end_role_id })
                     if category == "regions"
                         && start_role_id == RoleId::new(start)

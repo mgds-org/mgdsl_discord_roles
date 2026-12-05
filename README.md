@@ -39,16 +39,40 @@ mgdsl_discord_roles = { git = "https://github.com/mgds-org/mgdsl_discord_roles.g
 serenity = "0.12.5"
 ```
 
-Call `get_filtered_roles` with the bot's Serenity context to fetch and filter the guild's role list. Replace the sample IDs with your guild and separator role IDs.
+### Use one HTTP client across servers
+
+Create a Serenity `Http` client from the bot token once and share it across calls. Pass the guild ID and category rules from the current configuration on each call.
 
 ```rust
 use std::collections::HashMap;
 
-use mgdsl_discord_roles::{DiscordRolesFilterMethod, FilterError, MgdslDiscordRoles};
+use mgdsl_discord_roles::{DiscordRolesFilterMethod, FilterError, fetch_roles, filter_roles};
+use serenity::all::{GuildId, Http, Role};
+
+async fn grouped_roles(
+    http: &Http,
+    guild_id: GuildId,
+    categories: &HashMap<String, DiscordRolesFilterMethod>,
+) -> Result<HashMap<String, Vec<Role>>, FilterError> {
+    let roles = fetch_roles(http, guild_id).await.map_err(FilterError::Serenity)?;
+    filter_roles(&roles, categories)
+}
+```
+
+Call `filter_roles` directly when the full guild role map is already available.
+
+### Configure a bot for one server
+
+Create a `GuildRoleFilter` with the server ID and its rules, then reuse it with the bot's Serenity context. Replace the sample IDs with your guild and separator role IDs.
+
+```rust
+use std::collections::HashMap;
+
+use mgdsl_discord_roles::{DiscordRolesFilterMethod, FilterError, GuildRoleFilter};
 use serenity::all::{Context, GuildId, Role, RoleId};
 
-async fn game_roles(ctx: &Context) -> Result<Vec<Role>, FilterError> {
-    let filter = MgdslDiscordRoles::new(
+fn game_role_filter() -> GuildRoleFilter {
+    GuildRoleFilter::new(
         GuildId::new(1),
         HashMap::from([(
             "games".to_owned(),
@@ -57,10 +81,13 @@ async fn game_roles(ctx: &Context) -> Result<Vec<Role>, FilterError> {
                 end_role_id: RoleId::new(3),
             },
         )]),
-    );
+    )
+}
+
+async fn game_roles(ctx: &Context, filter: &GuildRoleFilter) -> Result<Vec<Role>, FilterError> {
     let mut categories = filter.get_filtered_roles(ctx).await?;
     Ok(categories.remove("games").unwrap_or_default())
 }
 ```
 
-Use `filter_roles` if you already have a `HashMap<RoleId, Role>` and do not want an API request. Use `get_all_roles` to fetch the unfiltered role map. In `get_filtered_roles`, a failed fetch is returned as `FilterError::Serenity`.
+Use `GuildRoleFilter::filter_roles` with roles you already have, or `get_all_roles` to fetch the unfiltered role map. In `get_filtered_roles`, a failed fetch is returned as `FilterError::Serenity`.
