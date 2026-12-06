@@ -24,12 +24,12 @@ impl GuildRoleFilter {
     }
 
     /// Fetches all roles for the configured Discord server.
-    pub async fn get_all_roles(&self, ctx: &Context) -> Result<HashMap<RoleId, Role>, Error> {
+    pub async fn fetch_roles(&self, ctx: &Context) -> Result<HashMap<RoleId, Role>, Error> {
         fetch_roles(&ctx.http, self.guild_id).await
     }
 
     /// Fetches the server's role list once and filters it into the configured categories.
-    pub async fn get_filtered_roles(
+    pub async fn filtered_roles(
         &self,
         ctx: &Context,
     ) -> Result<HashMap<String, Vec<Role>>, FilterError> {
