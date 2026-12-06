@@ -33,10 +33,7 @@ impl GuildRoleFilter {
         &self,
         ctx: &Context,
     ) -> Result<HashMap<String, Vec<Role>>, FilterError> {
-        let roles = self
-            .get_all_roles(ctx)
-            .await
-            .map_err(FilterError::Serenity)?;
+        let roles = self.fetch_roles(ctx).await.map_err(FilterError::Serenity)?;
         self.filter_roles(&roles)
     }
 
